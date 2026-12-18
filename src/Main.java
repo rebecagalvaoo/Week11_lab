@@ -1,248 +1,510 @@
 import javafx.application.Application;
-import javafx.application.Platform;
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
+import javafx.concurrent.Task;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.control.cell.PropertyValueFactory;
-import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.GridPane;
-import javafx.scene.layout.HBox;
+import javafx.scene.layout.*;
 import javafx.stage.Stage;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.time.LocalDate;
+import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import java.sql.*;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 public class Main extends Application {
 
-     TextField customerId = new TextField();
-     TextField customerName = new TextField();
-     TextField customerLastname = new TextField();
-     TextField phoneNumber = new TextField();
-     TextField vehicleRegistration = new TextField();
-     TextField vehicleModel = new TextField();
+    private Stage window;
+    private Account currentAccount;
+    private Label balanceLabel;
+    private Label statusLabel;
+    private TableView<Transaction> historyTable;
 
-     ComboBox<String> serviceType = new ComboBox<>();
-     DatePicker appointmentDate = new DatePicker();
-     ComboBox<String> appointmentTime = new ComboBox<>();
+    @Override
+    public void start(Stage stage) {
+        window = stage;
+        window.setTitle("Campus Bank ATM");
+        showLogin();
+        window.show();
+    }
 
-     Label status = new Label("Enter booking information.");
+    public static void main(String[] args) {
+        launch(args);
+    }
 
-     TableView<ServiceBooking> table = new TableView<>();
-     ObservableList<ServiceBooking> bookings =
-             FXCollections.observableArrayList();
+    // LOGIN
 
-     public static void main(String[] args) {
-          launch(args);
-     }
+    private void showLogin() {
 
-     @Override
-     public void start(Stage stage) {
+        Label title = new Label("CAMPUS BANK");
+        title.setStyle("-fx-font-size: 26px; -fx-font-weight: bold;");
 
-          // Main application layout
-          BorderPane root = new BorderPane();
+        Label subtitle = new Label("ATM Banking Simulator");
 
-          // Booking form
-          GridPane form = new GridPane();
-          form.setHgap(10);
-          form.setVgap(10);
-          form.setPadding(new javafx.geometry.Insets(15));
+        TextField accountField = new TextField();
+        accountField.setPromptText("Account Number");
 
-          form.add(new Label("Customer ID:"), 0, 0);
-          form.add(customerId, 1, 0);
+        PasswordField pinField = new PasswordField();
+        pinField.setPromptText("PIN");
 
-          form.add(new Label("Customer Name:"), 0, 1);
-          form.add(customerName, 1, 1);
+        Button loginButton = new Button("Login");
+        Label status = new Label();
 
-          form.add(new Label("Customer Last Name:"), 0, 2);
-          form.add(customerLastname, 1, 2);
+        loginButton.setOnAction(e -> {
 
-          form.add(new Label("Phone Number:"), 0, 3);
-          form.add(phoneNumber, 1, 3);
+            String accountNumber = accountField.getText().trim();
+            String pin = pinField.getText();
 
-          form.add(new Label("Vehicle Registration:"), 0, 4);
-          form.add(vehicleRegistration, 1, 4);
+            if (accountNumber.isEmpty() || pin.isEmpty()) {
+                status.setText("Please enter your account number and PIN.");
+                return;
+            }
 
-          form.add(new Label("Vehicle Make and Model:"), 0, 5);
-          form.add(vehicleModel, 1, 5);
+            loginButton.setDisable(true);
+            status.setText("Processing...");
 
-          serviceType.getItems().addAll(
-                  "Oil Change", "Tire Service",
-                  "Brake Inspection", "General Maintenance"
-          );
+            ATMTask<Account> task = new ATMTask<>(() -> {
 
-          appointmentTime.getItems().addAll(
-                  "09:00 AM", "10:00 AM", "11:00 PM", "01:00 AM", "02:00 PM","03:00 AM", "04:00 PM"
-          );
+                String sql = "SELECT account_id, account_number, customer_name, balance " +
+                        "FROM accounts WHERE account_number = ? AND pin_hash = ?";
 
-          form.add(new Label("Service Type:"), 0, 6);
-          form.add(serviceType, 1, 6);
+                try (Connection conn = DatabaseConnection.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-          form.add(new Label("Appointment Date:"), 0, 7);
-          form.add(appointmentDate, 1, 7);
+                    stmt.setString(1, accountNumber);
+                    stmt.setString(2, hashPin(pin));
 
-          form.add(new Label("Appointment Time:"), 0, 8);
-          form.add(appointmentTime, 1, 8);
+                    try (ResultSet rs = stmt.executeQuery()) {
 
-          // Table columns
-          table.setItems(bookings);
+                        if (rs.next()) {
+                            return new Account(
+                                    rs.getInt("account_id"),
+                                    rs.getString("account_number"),
+                                    rs.getString("customer_name"),
+                                    rs.getBigDecimal("balance")
+                            );
+                        }
 
-          TableColumn<ServiceBooking, Integer> idColumn =
-                  new TableColumn<>("ID");
-          idColumn.setCellValueFactory(
-                  new PropertyValueFactory<>("bookingId"));
+                        return null;
+                    }
+                }
+            });
 
-          TableColumn<ServiceBooking, String> nameColumn =
-                  new TableColumn<>("Customer");
-          nameColumn.setCellValueFactory(
-                  new PropertyValueFactory<>("customerName"));
+            task.setOnSucceeded(event -> {
+                loginButton.setDisable(false);
 
-          TableColumn<ServiceBooking, String> lastNameColumn =
-                  new TableColumn<>("Last Name");
-          lastNameColumn.setCellValueFactory(
-                  new PropertyValueFactory<>("customerLastname"));
+                if (task.getValue() != null) {
+                    currentAccount = task.getValue();
+                    showDashboard();
+                } else {
+                    status.setText("Invalid account number or PIN.");
+                }
+            });
 
-          TableColumn<ServiceBooking, String> vehicleColumn =
-                  new TableColumn<>("Vehicle");
-          vehicleColumn.setCellValueFactory(
-                  new PropertyValueFactory<>("vehicleModel"));
+            task.setOnFailed(event -> {
+                loginButton.setDisable(false);
+                status.setText("Database connection failed.");
+            });
 
-          TableColumn<ServiceBooking, String> serviceColumn =
-                  new TableColumn<>("Service");
-          serviceColumn.setCellValueFactory(
-                  new PropertyValueFactory<>("serviceType"));
+            startTask(task);
+        });
 
-          table.getColumns().addAll(
-                  idColumn, nameColumn, lastNameColumn,
-                  vehicleColumn, serviceColumn
-          );
+        VBox layout = new VBox(15);
+        layout.setAlignment(Pos.CENTER);
+        layout.setPadding(new Insets(30));
 
-          // Buttons
-          Button bookButton = new Button("Book Service");
-          Button viewButton = new Button("View Bookings");
+        layout.getChildren().addAll(
+                title, subtitle, accountField,
+                pinField, loginButton, status
+        );
 
-          bookButton.setOnAction(e -> bookService());
-          viewButton.setOnAction(e -> viewBookings());
+        window.setScene(new Scene(layout, 400, 350));
+    }
 
-          HBox buttons = new HBox(10, bookButton, viewButton);
+    // DASHBOARD
 
-          root.setTop(new Label("Vehicle Service Booking System"));
-          root.setCenter(new javafx.scene.layout.VBox(
-                  10, form, buttons, table
-          ));
-          root.setBottom(status);
+    private void showDashboard() {
 
-          BorderPane.setMargin(root.getTop(),
-                  new javafx.geometry.Insets(15));
-          BorderPane.setMargin(status,
-                  new javafx.geometry.Insets(15));
+        Label title = new Label("CAMPUS BANK");
+        title.setStyle("-fx-font-size: 24px; -fx-font-weight: bold;");
 
-          Scene scene = new Scene(root, 750, 750);
+        Label customerLabel = new Label(
+                "Welcome, " + currentAccount.getCustomerName()
+        );
 
-          stage.setTitle("Vehicle Service Booking System");
-          stage.setScene(scene);
-          stage.show();
-     }
+        String accountNumber = currentAccount.getAccountNumber();
+        String maskedNumber = "****" +
+                accountNumber.substring(Math.max(0, accountNumber.length() - 4));
 
-     // Checks the form and starts the background thread
-     private void bookService() {
+        Label accountLabel = new Label("Account: " + maskedNumber);
 
-          if (customerId.getText().isBlank()
-                  || customerName.getText().isBlank()
-                  || customerLastname.getText().isBlank()
-                  || phoneNumber.getText().isBlank()
-                  || vehicleRegistration.getText().isBlank()
-                  || vehicleModel.getText().isBlank()
-                  || serviceType.getValue() == null
-                  || appointmentDate.getValue() == null
-                  || appointmentTime.getValue() == null) {
+        balanceLabel = new Label();
+        balanceLabel.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
 
-               status.setText("Please complete all fields.");
-               return;
-          }
+        Button depositButton = new Button("Deposit");
+        Button withdrawButton = new Button("Withdraw");
+        Button refreshButton = new Button("Refresh Balance");
+        Button historyButton = new Button("Transaction History");
+        Button logoutButton = new Button("Logout");
 
-          if (!phoneNumber.getText().matches("[0-9+() -]{7,20}")) {
-               status.setText("Invalid phone number.");
-               return;
-          }
+        TextField amountField = new TextField();
+        amountField.setPromptText("Enter amount");
 
-          if (appointmentDate.getValue().isBefore(LocalDate.now())) {
-               status.setText("Appointment date cannot be in the past.");
-               return;
-          }
+        statusLabel = new Label();
 
-          ServiceBooking booking = new ServiceBooking(
-                  customerId.getText(),
-                  customerName.getText(),
-                  customerLastname.getText(),
-                  phoneNumber.getText(),
-                  vehicleRegistration.getText(),
-                  vehicleModel.getText(),
-                  serviceType.getValue(),
-                  appointmentDate.getValue(),
-                  appointmentTime.getValue()
-          );
+        depositButton.setOnAction(e ->
+                performTransaction(amountField, depositButton, "DEPOSIT"));
 
-          // Creates and starts a background thread
-          Thread thread = new Thread(new BookingTask(booking, this));
-          thread.start();
+        withdrawButton.setOnAction(e ->
+                performTransaction(amountField, withdrawButton, "WITHDRAWAL"));
 
-          status.setText("Processing booking...");
-     }
+        refreshButton.setOnAction(e -> refreshBalance(refreshButton));
 
-     // Retrieves bookings from the database
-     private void viewBookings() {
+        historyButton.setOnAction(e -> loadHistory(historyButton));
 
-          Thread thread = new Thread(() -> {
+        logoutButton.setOnAction(e -> {
+            currentAccount = null;
+            showLogin();
+        });
 
-               ObservableList<ServiceBooking> list =
-                       FXCollections.observableArrayList();
+        historyTable = new TableView<>();
 
-               String sql = "SELECT * FROM service_booking";
+        TableColumn<Transaction, Long> idColumn =
+                new TableColumn<>("Transaction ID");
+        idColumn.setCellValueFactory(
+                new PropertyValueFactory<>("transactionId"));
 
-               try (Connection connection = DatabaseConnection.getConnection();
-                    PreparedStatement statement =
-                            connection.prepareStatement(sql);
-                    ResultSet result = statement.executeQuery()) {
+        TableColumn<Transaction, LocalDateTime> dateColumn =
+                new TableColumn<>("Date/Time");
+        dateColumn.setCellValueFactory(
+                new PropertyValueFactory<>("transactionTime"));
 
-                    while (result.next()) {
+        TableColumn<Transaction, String> typeColumn =
+                new TableColumn<>("Type");
+        typeColumn.setCellValueFactory(
+                new PropertyValueFactory<>("type"));
 
-                         ServiceBooking booking = new ServiceBooking(
-                                 result.getString("customer_id"),
-                                 result.getString("customer_name"),
-                                 result.getString("customer_lastname"),
-                                 result.getString("phone_number"),
-                                 result.getString("vehicle_registration"),
-                                 result.getString("vehicle_model"),
-                                 result.getString("service_type"),
-                                 result.getDate("appointment_date").toLocalDate(),
-                                 result.getString("appointment_time")
-                         );
+        TableColumn<Transaction, BigDecimal> amountColumn =
+                new TableColumn<>("Amount");
+        amountColumn.setCellValueFactory(
+                new PropertyValueFactory<>("amount"));
 
-                         booking.setBookingId(result.getInt("booking_id"));
-                         list.add(booking);
+        TableColumn<Transaction, BigDecimal> balanceColumn =
+                new TableColumn<>("Balance After");
+        balanceColumn.setCellValueFactory(
+                new PropertyValueFactory<>("balanceAfter"));
+
+        historyTable.getColumns().addAll(
+                idColumn, dateColumn, typeColumn,
+                amountColumn, balanceColumn
+        );
+
+        historyTable.setColumnResizePolicy(
+                TableView.CONSTRAINED_RESIZE_POLICY
+        );
+
+        VBox layout = new VBox(12);
+        layout.setPadding(new Insets(20));
+        layout.setAlignment(Pos.CENTER);
+
+        layout.getChildren().addAll(
+                title,
+                customerLabel,
+                accountLabel,
+                balanceLabel,
+                amountField,
+                depositButton,
+                withdrawButton,
+                refreshButton,
+                historyButton,
+                historyTable,
+                statusLabel,
+                logoutButton
+        );
+
+        window.setScene(new Scene(layout, 750, 650));
+
+        updateBalanceLabel();
+        loadHistory(historyButton);
+    }
+
+    // DEPOSIT AND WITHDRAWAL
+
+    private void performTransaction(
+            TextField amountField,
+            Button actionButton,
+            String type) {
+
+        String amountText = amountField.getText().trim();
+
+        if (!amountText.matches("\\d+(\\.\\d{1,2})?")) {
+            statusLabel.setText("Enter a valid amount with up to 2 decimals.");
+            return;
+        }
+
+        BigDecimal amount = new BigDecimal(amountText);
+
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            statusLabel.setText("Amount must be greater than zero.");
+            return;
+        }
+
+        int accountId = currentAccount.getAccountId();
+
+        actionButton.setDisable(true);
+        statusLabel.setText("Processing...");
+
+        ATMTask<BigDecimal> task = new ATMTask<>(() -> {
+
+            try (Connection conn = DatabaseConnection.getConnection()) {
+
+                conn.setAutoCommit(false);
+
+                try {
+                    BigDecimal balance;
+
+                    String lockSql =
+                            "SELECT balance FROM accounts " +
+                                    "WHERE account_id = ? FOR UPDATE";
+
+                    try (PreparedStatement stmt =
+                                 conn.prepareStatement(lockSql)) {
+
+                        stmt.setInt(1, accountId);
+
+                        try (ResultSet rs = stmt.executeQuery()) {
+
+                            if (!rs.next()) {
+                                throw new SQLException("Account not found.");
+                            }
+
+                            balance = rs.getBigDecimal("balance");
+                        }
                     }
 
-                    // Updates the table on the JavaFX Application Thread
-                    Platform.runLater(() -> {
-                         bookings.setAll(list);
-                         status.setText("Bookings loaded successfully.");
-                    });
+                    BigDecimal newBalance;
 
-               } catch (SQLException e) {
-                    Platform.runLater(() ->
-                            status.setText("Database error: " + e.getMessage()));
-               }
-          });
+                    if (type.equals("WITHDRAWAL")) {
 
-          thread.start();
-     }
+                        if (amount.compareTo(balance) > 0) {
+                            throw new Exception("Insufficient funds.");
+                        }
 
-     // Displays messages on the interface
-     public void showMessage(String message) {
-          Platform.runLater(() -> status.setText(message));
-     }
+                        newBalance = balance.subtract(amount);
+
+                    } else {
+                        newBalance = balance.add(amount);
+                    }
+
+                    String updateSql =
+                            "UPDATE accounts SET balance = ? WHERE account_id = ?";
+
+                    try (PreparedStatement stmt =
+                                 conn.prepareStatement(updateSql)) {
+
+                        stmt.setBigDecimal(1, newBalance);
+                        stmt.setInt(2, accountId);
+                        stmt.executeUpdate();
+                    }
+
+                    String insertSql =
+                            "INSERT INTO transactions " +
+                                    "(account_id, transaction_type, amount, balance_after) " +
+                                    "VALUES (?, ?, ?, ?)";
+
+                    try (PreparedStatement stmt =
+                                 conn.prepareStatement(insertSql)) {
+
+                        stmt.setInt(1, accountId);
+                        stmt.setString(2, type);
+                        stmt.setBigDecimal(3, amount);
+                        stmt.setBigDecimal(4, newBalance);
+                        stmt.executeUpdate();
+                    }
+
+                    conn.commit();
+
+                    return newBalance;
+
+                } catch (Exception ex) {
+                    conn.rollback();
+                    throw ex;
+                }
+            }
+        });
+
+        task.setOnSucceeded(event -> {
+
+            currentAccount.setBalance(task.getValue());
+            updateBalanceLabel();
+
+            statusLabel.setText(type.equals("DEPOSIT")
+                    ? "Deposit successful!"
+                    : "Withdrawal successful!");
+
+            amountField.clear();
+            actionButton.setDisable(false);
+            loadHistory(null);
+        });
+
+        task.setOnFailed(event -> {
+
+            Throwable error = task.getException();
+
+            statusLabel.setText(error.getMessage() != null
+                    ? error.getMessage()
+                    : "Transaction failed.");
+
+            actionButton.setDisable(false);
+        });
+
+        startTask(task);
+    }
+
+    // REFRESH BALANCE
+
+    private void refreshBalance(Button button) {
+
+        button.setDisable(true);
+        statusLabel.setText("Processing...");
+
+        int accountId = currentAccount.getAccountId();
+
+        ATMTask<BigDecimal> task = new ATMTask<>(() -> {
+
+            String sql = "SELECT balance FROM accounts WHERE account_id = ?";
+
+            try (Connection conn = DatabaseConnection.getConnection();
+                 PreparedStatement stmt = conn.prepareStatement(sql)) {
+
+                stmt.setInt(1, accountId);
+
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getBigDecimal("balance");
+                    }
+                    throw new SQLException("Account not found.");
+                }
+            }
+        });
+
+        task.setOnSucceeded(event -> {
+            currentAccount.setBalance(task.getValue());
+            updateBalanceLabel();
+            statusLabel.setText("Balance updated.");
+            button.setDisable(false);
+        });
+
+        task.setOnFailed(event -> {
+            statusLabel.setText("Could not refresh balance.");
+            button.setDisable(false);
+        });
+
+        startTask(task);
+    }
+
+    // TRANSACTION HISTORY
+
+    private void loadHistory(Button button) {
+
+        if (button != null) {
+            button.setDisable(true);
+        }
+
+        int accountId = currentAccount.getAccountId();
+
+        ATMTask<List<Transaction>> task = new ATMTask<>(() -> {
+
+            List<Transaction> transactions = new ArrayList<>();
+
+            String sql =
+                    "SELECT transaction_id, transaction_type, amount, " +
+                            "balance_after, transaction_time FROM transactions " +
+                            "WHERE account_id = ? ORDER BY transaction_time DESC";
+
+            try (Connection conn = DatabaseConnection.getConnection();
+                 PreparedStatement stmt = conn.prepareStatement(sql)) {
+
+                stmt.setInt(1, accountId);
+
+                try (ResultSet rs = stmt.executeQuery()) {
+
+                    while (rs.next()) {
+
+                        Timestamp timestamp =
+                                rs.getTimestamp("transaction_time");
+
+                        transactions.add(new Transaction(
+                                rs.getLong("transaction_id"),
+                                rs.getString("transaction_type"),
+                                rs.getBigDecimal("amount"),
+                                rs.getBigDecimal("balance_after"),
+                                timestamp.toLocalDateTime()
+                        ));
+                    }
+                }
+            }
+
+            return transactions;
+        });
+
+        task.setOnSucceeded(event -> {
+            historyTable.getItems().setAll(task.getValue());
+
+            if (button != null) {
+                button.setDisable(false);
+            }
+        });
+
+        task.setOnFailed(event -> {
+            statusLabel.setText("Could not load transaction history.");
+
+            if (button != null) {
+                button.setDisable(false);
+            }
+        });
+
+        startTask(task);
+    }
+
+    // UPDATE BALANCE DISPLAY
+
+    private void updateBalanceLabel() {
+        balanceLabel.setText(
+                "Current Balance: $" +
+                        currentAccount.getBalance().toPlainString()
+        );
+    }
+
+    // PIN HASH
+
+    private String hashPin(String pin) throws Exception {
+
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+
+        byte[] hash = md.digest(
+                pin.getBytes(StandardCharsets.UTF_8)
+        );
+
+        StringBuilder result = new StringBuilder();
+
+        for (byte b : hash) {
+            result.append(String.format("%02x", b));
+        }
+
+        return result.toString();
+    }
+
+    // BACKGROUND THREAD
+
+    private void startTask(Task<?> task) {
+
+        Thread thread = new Thread(task);
+        thread.setDaemon(true);
+        thread.start();
+    }
 }
